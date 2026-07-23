@@ -202,8 +202,32 @@
   .hist td{font-family:var(--mono);font-variant-numeric:tabular-nums;border-bottom:1px solid var(--line);
            white-space:nowrap}
   .hist td.txt{font-family:var(--sans)}
-  .hist tbody tr:hover td{background:var(--card2);cursor:pointer}
+  .hist tbody tr.hist-row:hover td{background:var(--card2);cursor:pointer}
+  .hist-caret{color:var(--muted);width:1.4em;text-align:center;font-size:11px}
+  .hist-row.open td{background:var(--card2)}
+  .hist-row.open .hist-caret{color:var(--accent)}
   .hist .fav-ind{color:var(--accent)}
+
+  /* ---------- Expandable recipe (history) ---------- */
+  .hist-detail td{padding:0;border-bottom:1px solid var(--line);background:var(--card2)}
+  .recipe{padding:14px 16px}
+  .recipe-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+  .recipe-title{font-weight:700;font-size:14px;color:var(--ink)}
+  .recipe-stars{font-family:var(--mono);color:var(--hot);font-size:13px}
+  .recipe-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:14px;align-items:start}
+  @media (max-width:560px){.recipe-grid{grid-template-columns:1fr}}
+  .recipe-steps{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .recipe-steps th,.recipe-steps td{padding:7px 10px}
+  .recipe-steps td{text-align:right}
+  .recipe-steps td:first-child{text-align:left;color:var(--muted);font-family:var(--sans)}
+  .recipe-meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-content:start}
+  .recipe-meta > div{background:var(--card);border:1px solid var(--line);border-radius:10px;
+    padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+  .recipe-meta .rk{font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:600}
+  .recipe-meta .rv{font-family:var(--mono);font-size:15px;color:var(--ink);font-variant-numeric:tabular-nums}
+  .recipe-notes{font-size:12.5px;color:var(--muted);font-style:italic;margin:12px 0 0}
+  .recipe-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  .recipe-actions button{padding:8px 12px;font-size:12px}
   .hist-load{color:var(--accent);font-size:11px;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
   .hist-del{background:transparent;border:1px solid var(--line);color:var(--muted);
     border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer;font-family:var(--sans);white-space:nowrap}
@@ -1123,13 +1147,20 @@ function normalizeRoast(r){
     p4on: hasNum(r.p4temp) || hasNum(r.p4dur),
     fcMin:n(r.fcMin), scMin:n(r.scMin),
     rating:n(r.rating)||0, notes:r.notes || "",
-    favorite: r.favorite === true || r.favorite === "TRUE" || r.favorite === "true",
+    favorite: truthyFlag(r.favorite),
     loss:n(r.loss), totalMin:n(r.totalMin)
   };
+}
+// a sheet "favorite" cell can arrive as a checkbox boolean, TRUE(), or text
+function truthyFlag(v){
+  if(v === true) return true;
+  const s = String(v).trim().toLowerCase();
+  return s==="true" || s==="yes" || s==="y" || s==="1" || s==="✓" || s==="x";
 }
 
 /* filter state + controls */
 const filt = { country:"", process:"", minRating:0, favOnly:false, q:"" };
+const expandedRoasts = new Set();   // savedAt of history rows whose recipe is expanded
 function rebuildFilterOptions(){
   const keep=(sel,val)=>{ sel.value = [...sel.options].some(o=>o.value===val) ? val : ""; };
   const cSel=$("fCountry"), pSel=$("fProcess");
@@ -1189,6 +1220,41 @@ function populateOrigins(){
   fillDatalist("farmList", farms, []);
 }
 
+// The expandable recipe shown under a history row: step table + crack/loss meta + notes.
+function recipeHTML(r){
+  const steps = [["Drying",r.p1temp,r.p1dur],["Roasting",r.p2temp,r.p2dur],
+                 ["Developing",r.p3temp,r.p3dur],["Additional",r.p4temp,r.p4dur]]
+    .filter(s=>isNum(s[1]) || isNum(s[2]));
+  const stepRows = steps.length
+    ? steps.map(s=>'<tr><td>'+s[0]+'</td><td>'+(isNum(s[1])?s[1]+"°":"—")+'</td><td>'+(isNum(s[2])?minToClock(s[2]):"—")+'</td></tr>').join("")
+    : '<tr><td colspan="3" class="empty" style="padding:6px 0">No phase data recorded for this roast.</td></tr>';
+  const meta = [
+    ["First crack", r.fcMin!=null ? fmt(r.fcMin*60000) : "—"],
+    ["Second crack", r.scMin!=null ? fmt(r.scMin*60000) : "—"],
+    ["Total", r.totalMin!=null ? minToClock(r.totalMin) : "—"],
+    ["Weight loss", r.loss!=null ? r.loss+"%" : "—"],
+    ["Preheated", r.preheated ? "Yes" : "No"]
+  ];
+  return '<div class="recipe">'+
+      '<div class="recipe-head">'+
+        '<span class="recipe-title">'+(beanLabel(r.country,r.farm)||"Roast")+'</span>'+
+        '<span class="recipe-stars">'+(r.rating?starGlyphs(r.rating)+' '+r.rating.toFixed(1):"unrated")+'</span>'+
+      '</div>'+
+      '<div class="recipe-grid">'+
+        '<table class="refsteps recipe-steps"><thead><tr><th>Step</th><th style="text-align:right">Temp</th><th style="text-align:right">m:ss</th></tr></thead>'+
+          '<tbody>'+stepRows+'</tbody></table>'+
+        '<div class="recipe-meta">'+
+          meta.map(m=>'<div><span class="rk">'+m[0]+'</span><span class="rv">'+m[1]+'</span></div>').join("")+
+        '</div>'+
+      '</div>'+
+      (r.notes ? '<p class="recipe-notes">“'+r.notes+'”</p>' : "")+
+      '<div class="recipe-actions">'+
+        '<button class="btn-ghost recipe-ref" data-sa="'+r.savedAt+'">Use as reference</button>'+
+        '<button class="btn-ghost recipe-edit" data-sa="'+r.savedAt+'">Open in editor</button>'+
+      '</div>'+
+    '</div>';
+}
+
 function renderHistory(){
   populateOrigins();
   const body = $("histBody");
@@ -1205,25 +1271,43 @@ function renderHistory(){
   if(!rows.length){ body.innerHTML='<div class="empty">'+(roastHistory.length?"No roasts match those filters.":"Nothing loaded yet.")+'</div>'; return; }
 
   const arrow = k => histSort.key===k ? (histSort.dir==='asc'?' ▲':' ▼') : '';
-  const head = '<th></th>'+HIST_COLS.map(c=>'<th class="sortable" data-key="'+c.key+'">'+c.label+arrow(c.key)+'</th>').join('')+'<th></th><th></th><th></th>';
+  const head = '<th></th><th></th>'+HIST_COLS.map(c=>'<th class="sortable" data-key="'+c.key+'">'+c.label+arrow(c.key)+'</th>').join('')+'<th></th><th></th><th></th>';
+  const COLSPAN = 12;   // caret + fav + 7 data cols + Ref + Edit + Del
   let html='<table class="hist"><thead><tr>'+head+'</tr></thead><tbody>';
   rows.forEach(r=>{
     const idx = roastHistory.indexOf(r);
-    html+='<tr class="hist-row" data-i="'+idx+'">'+
+    const open = expandedRoasts.has(r.savedAt);
+    html+='<tr class="hist-row'+(open?' open':'')+'" data-i="'+idx+'">'+
+      '<td class="hist-caret" aria-hidden="true">'+(open?'▾':'▸')+'</td>'+
       '<td><button class="hist-fav'+(r.favorite?' on':'')+'" data-i="'+idx+'" aria-label="Toggle favorite">'+(r.favorite?'♥':'♡')+'</button></td>'+
       '<td>'+(r.date||"—")+'</td><td class="txt">'+(r.country||"—")+'</td><td class="txt">'+(r.farm||"—")+'</td><td class="txt">'+(r.process||"—")+'</td>'+
       '<td>'+(r.loss!=null?r.loss:"—")+'</td><td>'+(r.totalMin!=null?minToClock(r.totalMin):"—")+'</td>'+
       '<td>'+(r.rating||"—")+'</td>'+
       '<td class="hist-load ref-pin" data-i="'+idx+'">Ref</td>'+
-      '<td class="hist-load">Edit ›</td>'+
+      '<td class="hist-load hist-edit" data-i="'+idx+'">Edit ›</td>'+
       '<td><button class="hist-del" data-i="'+idx+'" aria-label="Delete roast">✕</button></td></tr>';
+    if(open) html+='<tr class="hist-detail"><td colspan="'+COLSPAN+'">'+recipeHTML(r)+'</td></tr>';
   });
   html+='</tbody></table>';
   body.innerHTML=html;
+  // click a row to expand/collapse its recipe (the Ref/Edit/Del/fav cells opt out)
   body.querySelectorAll(".hist-row").forEach(tr=>
-    tr.addEventListener("click", ()=>loadRoast(roastHistory[+tr.dataset.i])));
+    tr.addEventListener("click", ()=>{
+      const r = roastHistory[+tr.dataset.i];
+      if(expandedRoasts.has(r.savedAt)) expandedRoasts.delete(r.savedAt);
+      else expandedRoasts.add(r.savedAt);
+      renderHistory();
+    }));
+  body.querySelectorAll(".hist-edit").forEach(td=>
+    td.addEventListener("click", e=>{ e.stopPropagation(); loadRoast(roastHistory[+td.dataset.i]); }));
   body.querySelectorAll(".ref-pin").forEach(td=>
     td.addEventListener("click", e=>{ e.stopPropagation(); pinReference(roastHistory[+td.dataset.i]); }));
+  // buttons inside an expanded recipe (matched by savedAt, since the detail row isn't a hist-row)
+  const bySavedAt = sa => roastHistory.find(x=>String(x.savedAt)===sa);
+  body.querySelectorAll(".recipe-ref").forEach(b=>
+    b.addEventListener("click", e=>{ e.stopPropagation(); const r=bySavedAt(b.dataset.sa); if(r) pinReference(r); }));
+  body.querySelectorAll(".recipe-edit").forEach(b=>
+    b.addEventListener("click", e=>{ e.stopPropagation(); const r=bySavedAt(b.dataset.sa); if(r) loadRoast(r); }));
   body.querySelectorAll("th.sortable").forEach(th=>th.addEventListener("click", ()=>{
     const k=th.dataset.key, col=HIST_COLS.find(c=>c.key===k);
     if(histSort.key===k) histSort.dir = histSort.dir==='asc'?'desc':'asc';

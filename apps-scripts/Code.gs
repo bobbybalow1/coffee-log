@@ -67,8 +67,18 @@ var HEADER_ALIASES = {
   fcMin:["fcmin","firstcrack","firstcrackmin","fc"],
   scMin:["scmin","secondcrack","secondcrackmin","sc"],
   rating:["rating","stars"],
-  favorite:["favorite","fav","favourite"],
+  favorite:["favorite","fav","favourite","favorited","favourited"],
   notes:["notes","note","tastingnotes"]
+};
+
+// Read-only columns the OLD backend maintained. We don't write these (they're
+// derived), but if a row already has them we prefer the stored value over
+// recomputing — so times/loss keep showing even when a per-phase cell isn't a
+// clean number. Never appended to the sheet.
+var EXTRA_ALIASES = {
+  totalMin:["totalmin","total","totalminutes","totaltime"],
+  loss:["loss","lossp","losspct","weightloss","weightlosspct"],
+  dtr:["dtr","dtrp","developmentratio","devratio"]
 };
 
 // Multi-word names first so "Costa Rica Tarrazú" doesn't split after "Costa".
@@ -97,9 +107,17 @@ function parseOrigin_(origin) {
 
 function norm_(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
 function isNum_(x) { return typeof x === "number" && isFinite(x); }
+// numeric value of a cell, or NaN — treats blank as absent (Number("") is 0, not NaN)
+function numCell_(v) { if (v === "" || v == null) return NaN; var n = Number(v); return isFinite(n) ? n : NaN; }
 
+// The original backend stored roasts on a sheet named "Roasts". Prefer that by
+// NAME (falling back to the first tab) so we never read the wrong tab if the
+// spreadsheet has more than one — reading the wrong tab would look like every
+// row lost its favorite/times.
+var SHEET_NAME = "Roasts";
 function getSheet_() {
-  return SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  return ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
 }
 
 /**
@@ -123,6 +141,11 @@ function ensureHeaders() {
     for (var key in HEADER_ALIASES) {
       if (cols[key]) continue;
       if (norm_(key) === nm || HEADER_ALIASES[key].indexOf(nm) >= 0) { cols[key] = i + 1; break; }
+    }
+    // read-only extras (stored total/loss/dtr from the old backend); mapped, never appended
+    for (var ek in EXTRA_ALIASES) {
+      if (cols[ek]) continue;
+      if (norm_(ek) === nm || EXTRA_ALIASES[ek].indexOf(nm) >= 0) { cols[ek] = i + 1; break; }
     }
   });
   // append columns for any fields the sheet doesn't have yet (e.g. Country/Farm)
@@ -238,15 +261,26 @@ function doGet(e) {
       vals.forEach(function (rowVals) {
         var r = {};
         FIELDS.forEach(function (key) { r[key] = rowVals[cols[key] - 1]; });
-        // computed on read, so old and new rows both get them; "N/A" phases are
-        // skipped (Number("N/A") would otherwise poison the sum)
-        var durs = [r.p1dur, r.p2dur, r.p3dur, r.p4dur]
-          .map(function (x) { return Number(x); }).filter(isNum_);
-        r.totalMin = durs.length
-          ? Math.round(durs.reduce(function (a, b) { return a + b; }, 0) * 10) / 10 : null;
-        var g = Number(r.green), ro = Number(r.roasted);
-        r.loss = (isNum_(g) && isNum_(ro) && g > 0 && ro <= g)
-          ? Math.round((g - ro) / g * 1000) / 10 : null;
+        // total time: prefer the stored "Total Min" column (the old backend kept
+        // it) so times keep showing even if a per-phase cell isn't a clean number;
+        // fall back to summing the phases, skipping "N/A" (Number("N/A") = NaN)
+        var storedTotal = cols.totalMin ? numCell_(rowVals[cols.totalMin - 1]) : NaN;
+        if (isNum_(storedTotal)) {
+          r.totalMin = Math.round(storedTotal * 10) / 10;
+        } else {
+          var durs = [r.p1dur, r.p2dur, r.p3dur, r.p4dur].map(numCell_).filter(isNum_);
+          r.totalMin = durs.length
+            ? Math.round(durs.reduce(function (a, b) { return a + b; }, 0) * 10) / 10 : null;
+        }
+        // weight loss: prefer stored column, else recompute from green/roasted
+        var storedLoss = cols.loss ? numCell_(rowVals[cols.loss - 1]) : NaN;
+        if (isNum_(storedLoss)) {
+          r.loss = Math.round(storedLoss * 10) / 10;
+        } else {
+          var g = numCell_(r.green), ro = numCell_(r.roasted);
+          r.loss = (isNum_(g) && isNum_(ro) && g > 0 && ro <= g)
+            ? Math.round((g - ro) / g * 1000) / 10 : null;
+        }
         roasts.push(r);
       });
     }
