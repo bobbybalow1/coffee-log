@@ -66,6 +66,21 @@
   .tab .dot.show{display:inline-block}
   .pane{display:none}
   .pane.active{display:block}
+
+  /* ---------- Editing bar ---------- */
+  #editBar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;
+    background:var(--card);border:1px solid var(--accent);border-left-width:3px;
+    border-radius:12px;padding:10px 14px;box-shadow:var(--shadow)}
+  #editBar[hidden]{display:none}
+  .edit-label{font-size:13px;color:var(--muted)}
+  .edit-label b{color:var(--ink)}
+  .edit-btns{margin-left:auto;display:flex;gap:8px}
+  #editBar .btn-primary{padding:8px 14px}
+  #editBar .btn-ghost{padding:8px 12px}
+  @media (max-width:560px){
+    .edit-btns{margin-left:0;width:100%}
+    .edit-btns button{flex:1}
+  }
   @media (prefers-reduced-motion: no-preference){
     .pane.active{animation:fadein .18s ease}
     @keyframes fadein{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
@@ -303,6 +318,16 @@
     <button class="tab" id="tabFinish" role="tab" aria-selected="false">Finish &amp; Notes<span class="dot" id="finishDot"></span></button>
     <button class="tab" id="tabHistory" role="tab" aria-selected="false">History</button>
   </nav>
+
+  <!-- editing bar: shown on any tab while an existing roast is open, so Update is always reachable -->
+  <div id="editBar" hidden>
+    <span class="edit-label">Editing <b id="editWhat">roast</b></span>
+    <span class="status" id="editStatus"></span>
+    <span class="edit-btns">
+      <button class="btn-primary" id="btnUpdate">Update roast</button>
+      <button class="btn-ghost" id="btnCancelEdit">Cancel</button>
+    </span>
+  </div>
 
   <!-- ================= ROAST ================= -->
   <section class="pane active" id="pane-roast">
@@ -948,7 +973,13 @@ function pinReference(r){
 ["country","farm"].forEach(id=>$(id).addEventListener("input", ()=>{ populateOrigins(); renderRefPanel(); }));
 
 /* ---------- save to sheet ---------- */
-function setStatus(msg, kind){ const s=$("status"); s.textContent=msg; s.className="status "+(kind||""); }
+// mirror status onto the Finish-tab save bar AND the editing bar, so the message
+// is visible whichever tab you're on while editing
+function setStatus(msg, kind){
+  const cls = "status "+(kind||"");
+  const s=$("status"); s.textContent=msg; s.className=cls;
+  const es=$("editStatus"); if(es){ es.textContent=msg; es.className=cls; }
+}
 
 function reflectUrlSaved(){
   const el = $("urlSaved");
@@ -960,9 +991,17 @@ function reflectUrlSaved(){
 }
 $("url").addEventListener("input", reflectUrlSaved);
 
-function setEditing(savedAt){
+function setEditing(savedAt, label){
   editingSavedAt = savedAt || null;
   $("btnSave").textContent = editingSavedAt ? "Update roast" : "Save to Sheet";
+  const bar = $("editBar");
+  if(editingSavedAt){
+    if(label) $("editWhat").textContent = label;
+    bar.hidden = false;
+  } else {
+    bar.hidden = true;
+    $("editStatus").textContent = "";
+  }
 }
 function patchHistory(d){
   const i = roastHistory.findIndex(x=>x.savedAt===editingSavedAt);
@@ -997,7 +1036,7 @@ function clearForm(){
 }
 $("btnNew").addEventListener("click", clearForm);
 
-$("btnSave").addEventListener("click", async ()=>{
+async function saveRoast(){
   const url = $("url").value.trim();
   const d = gather();
   if(!d.country){ setStatus("Add a country first.", "err"); switchTab("tabRoast"); $("country").focus(); return; }
@@ -1014,8 +1053,9 @@ $("btnSave").addEventListener("click", async ()=>{
     });
     if(editing){
       patchHistory(d);
-      setEditing(null);
-      setStatus("Updated ✓  (check your spreadsheet)", "ok");
+      // stay in edit mode so further tweaks Update the same row (instead of
+      // creating a new roast); "Cancel" or "New roast" exits editing
+      setStatus("Updated ✓ — saved to your sheet.", "ok");
     } else {
       setStatus("Saving… confirming…");
       jsonpGet(url, (data)=>{
@@ -1033,7 +1073,10 @@ $("btnSave").addEventListener("click", async ()=>{
   }catch(err){
     setStatus("Couldn't reach the sheet: "+err.message, "err");
   }
-});
+}
+$("btnSave").addEventListener("click", saveRoast);
+$("btnUpdate").addEventListener("click", saveRoast);
+$("btnCancelEdit").addEventListener("click", clearForm);
 
 /* ---------- session log + CSV ---------- */
 const COLS = ["timestamp","date","country","farm","origin","process","preheated","green","roasted",
@@ -1404,11 +1447,12 @@ function loadRoast(r){
 
   rating = r.rating || 0; paintStars();
   favorite = !!r.favorite; paintFav();
-  setEditing(r.savedAt);
+  const label = (beanLabel(r.country,r.farm)||"roast") + (r.date?" · "+r.date:"");
+  setEditing(r.savedAt, label);
   renderRefPanel(); render();
   switchTab("tabRoast");
   window.scrollTo({top:0, behavior:"smooth"});
-  setStatus("Editing "+(beanLabel(r.country,r.farm)||"roast")+" — "+(r.date||"")+". Save updates it; “New roast” starts fresh.", "ok");
+  setStatus("Editing "+label+". Update saves your changes; “Cancel” discards them.", "ok");
 }
 
 $("btnLoad").addEventListener("click", loadHistory);
