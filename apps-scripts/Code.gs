@@ -10,6 +10,12 @@
  *    in the toolbar dropdown and press Run) to go back and split every existing
  *    row's Origin into the new Country / Farm columns.
  *
+ * This version matches columns by HEADER NAME (not fixed position), so it works
+ * no matter what order your existing sheet's columns are in, and it appends any
+ * columns it's missing. That's what makes adding Country/Farm to an existing
+ * sheet safe. Removed roast phases arrive as the string "N/A" and are stored
+ * verbatim so a skipped step stays distinguishable from a blank one.
+ *
  * HOW TO UPDATE YOUR LIVE SCRIPT:
  *  1. Open your spreadsheet → Extensions → Apps Script.
  *  2. Replace the contents of Code.gs with this file. Save.
@@ -39,6 +45,7 @@ var HEADER_LABELS = {
 
 // Header text → field key. Headers are normalized (lowercased, non-alphanumerics
 // stripped) before lookup, so "Saved at", "saved_at" and "SavedAt" all match.
+// Aliases also cover the older sheet's labels ("P1 Min", "Loss %", etc.).
 var HEADER_ALIASES = {
   savedAt:["savedat","timestamp","saved"],
   date:["date","roastdate"],
@@ -50,13 +57,13 @@ var HEADER_ALIASES = {
   green:["green","greeng","greenin","greening","greenweight"],
   roasted:["roasted","roastedg","roastedout","roastedoutg","roastedweight"],
   p1temp:["p1temp","phase1temp","dryingtemp"],
-  p1dur:["p1dur","phase1dur","p1duration","dryingdur","dryingduration"],
+  p1dur:["p1dur","p1min","phase1dur","dryingdur","dryingduration"],
   p2temp:["p2temp","phase2temp","roastingtemp"],
-  p2dur:["p2dur","phase2dur","p2duration","roastingdur","roastingduration"],
+  p2dur:["p2dur","p2min","phase2dur","roastingdur","roastingduration"],
   p3temp:["p3temp","phase3temp","developingtemp","developmenttemp"],
-  p3dur:["p3dur","phase3dur","p3duration","developingdur","developingduration"],
+  p3dur:["p3dur","p3min","phase3dur","developingdur","developingduration"],
   p4temp:["p4temp","phase4temp","additionaltemp"],
-  p4dur:["p4dur","phase4dur","p4duration","additionaldur","additionalduration"],
+  p4dur:["p4dur","p4min","phase4dur","additionaldur","additionalduration"],
   fcMin:["fcmin","firstcrack","firstcrackmin","fc"],
   scMin:["scmin","secondcrack","secondcrackmin","sc"],
   rating:["rating","stars"],
@@ -89,6 +96,7 @@ function parseOrigin_(origin) {
 }
 
 function norm_(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
+function isNum_(x) { return typeof x === "number" && isFinite(x); }
 
 function getSheet_() {
   return SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
@@ -103,23 +111,25 @@ function ensureHeaders() {
   var sheet = getSheet_();
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(FIELDS.map(function (f) { return HEADER_LABELS[f]; }));
+    sheet.getRange(1, 1, 1, FIELDS.length).setFontWeight("bold");
+    sheet.setFrozenRows(1);
   }
   var lastCol = sheet.getLastColumn();
   var headers = lastCol > 0 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0] : [];
   var cols = {};
   headers.forEach(function (h, i) {
-    var n = norm_(h);
-    if (!n) return;
+    var nm = norm_(h);
+    if (!nm) return;
     for (var key in HEADER_ALIASES) {
       if (cols[key]) continue;
-      if (norm_(key) === n || HEADER_ALIASES[key].indexOf(n) >= 0) { cols[key] = i + 1; break; }
+      if (norm_(key) === nm || HEADER_ALIASES[key].indexOf(nm) >= 0) { cols[key] = i + 1; break; }
     }
   });
-  // append columns for any fields the sheet doesn't have yet
+  // append columns for any fields the sheet doesn't have yet (e.g. Country/Farm)
   FIELDS.forEach(function (key) {
     if (!cols[key]) {
       var col = sheet.getLastColumn() + 1;
-      sheet.getRange(1, col).setValue(HEADER_LABELS[key]);
+      sheet.getRange(1, col).setValue(HEADER_LABELS[key]).setFontWeight("bold");
       cols[key] = col;
     }
   });
@@ -152,7 +162,9 @@ function findRow_(sheet, cols, savedAt) {
   var vals = sheet.getRange(2, cols.savedAt, last - 1, 1).getValues();
   var want = String(savedAt).slice(0, 19);
   for (var i = 0; i < vals.length; i++) {
-    if (String(vals[i][0]).slice(0, 19) === want) return i + 2;
+    var v = vals[i][0];
+    var key = (v instanceof Date) ? v.toISOString() : String(v);
+    if (key.slice(0, 19) === want) return i + 2;
   }
   return -1;
 }
@@ -168,7 +180,7 @@ function writeRow_(sheet, cols, row, d) {
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  lock.waitLock(30000);
   try {
     var d = JSON.parse(e.postData.contents);
     var h = ensureHeaders(), sheet = h.sheet, cols = h.cols;
@@ -176,52 +188,45 @@ function doPost(e) {
     if (d.action === "delete") {
       var row = findRow_(sheet, cols, d.savedAt);
       if (row > 0) sheet.deleteRow(row);
-      return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
-        .setMimeType(ContentService.MimeType.JSON);
+      return json_({ status: "ok" });
     }
 
     if (d.action === "favorite") {
       var row2 = findRow_(sheet, cols, d.savedAt);
       if (row2 > 0) sheet.getRange(row2, cols.favorite).setValue(d.value === true);
-      return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
-        .setMimeType(ContentService.MimeType.JSON);
+      return json_({ status: "ok" });
     }
 
-    // fill in country/farm from a combined origin (or vice versa) so the sheet
-    // stays consistent whichever version of the app posted the data
+    // keep country/farm and the combined origin consistent whichever version
+    // of the app posted the data
     if (!d.country && d.origin) {
       var p = parseOrigin_(d.origin);
       d.country = p.country; d.farm = d.farm || p.farm;
     }
-    if (!d.origin) d.origin = [d.country, d.farm].filter(Boolean).join(" ");
+    if (!d.origin) d.origin = [d.country, d.farm].filter(function (x) { return x; }).join(" ");
 
     if (d.action === "update") {
       var row3 = findRow_(sheet, cols, d.savedAt);
-      if (row3 > 0) {
-        var keep = d.savedAt;                      // the row id never changes on update
-        d.savedAt = keep;
-        writeRow_(sheet, cols, row3, d);
-      }
-      return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
-        .setMimeType(ContentService.MimeType.JSON);
+      if (row3 > 0) writeRow_(sheet, cols, row3, d);   // d.savedAt is the original id, kept as-is
+      return json_({ status: "ok" });
     }
 
     // append a new roast; the client's timestamp becomes the row's stable id,
     // which the app reads back to confirm the save actually landed
     d.savedAt = d.timestamp || new Date().toISOString();
     writeRow_(sheet, cols, sheet.getLastRow() + 1, d);
-    return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return json_({ status: "ok" });
 
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: String(err) }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return json_({ status: "error", message: String(err) });
   } finally {
     lock.releaseLock();
   }
 }
 
 function doGet(e) {
+  var callback = e && e.parameter ? e.parameter.callback : null;
+  if (callback && !/^[A-Za-z0-9_]+$/.test(callback)) callback = null;  // echo only safe names
   var payload;
   try {
     var h = ensureHeaders(), sheet = h.sheet, cols = h.cols;
@@ -233,25 +238,33 @@ function doGet(e) {
       vals.forEach(function (rowVals) {
         var r = {};
         FIELDS.forEach(function (key) { r[key] = rowVals[cols[key] - 1]; });
-        // computed, so old and new rows both get them without extra columns
-        var durs = [r.p1dur, r.p2dur, r.p3dur, r.p4dur].filter(function (x) { return x !== "" && x != null; });
+        // computed on read, so old and new rows both get them; "N/A" phases are
+        // skipped (Number("N/A") would otherwise poison the sum)
+        var durs = [r.p1dur, r.p2dur, r.p3dur, r.p4dur]
+          .map(function (x) { return Number(x); }).filter(isNum_);
         r.totalMin = durs.length
-          ? Math.round(durs.reduce(function (a, b) { return a + Number(b); }, 0) * 10) / 10 : null;
-        r.loss = (r.green && r.roasted && Number(r.roasted) <= Number(r.green))
-          ? Math.round((Number(r.green) - Number(r.roasted)) / Number(r.green) * 1000) / 10 : null;
+          ? Math.round(durs.reduce(function (a, b) { return a + b; }, 0) * 10) / 10 : null;
+        var g = Number(r.green), ro = Number(r.roasted);
+        r.loss = (isNum_(g) && isNum_(ro) && g > 0 && ro <= g)
+          ? Math.round((g - ro) / g * 1000) / 10 : null;
         roasts.push(r);
       });
     }
-    payload = { status: "ok", roasts: roasts };
+    payload = { status: "ok", roasts: roasts.reverse() };   // newest first
   } catch (err) {
     payload = { status: "error", message: String(err) };
   }
-  var json = JSON.stringify(payload);
-  var cb = e && e.parameter && e.parameter.callback;
-  if (cb) {
+  return reply_(payload, callback);
+}
+
+function reply_(obj, callback) {
+  var body = JSON.stringify(obj);
+  if (callback) {
     // JSONP: the app loads this as a <script> because CORS blocks reading a plain fetch
-    return ContentService.createTextOutput(cb + "(" + json + ")")
+    return ContentService.createTextOutput(callback + "(" + body + ")")
       .setMimeType(ContentService.MimeType.JAVASCRIPT);
   }
-  return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
+  return ContentService.createTextOutput(body).setMimeType(ContentService.MimeType.JSON);
 }
+
+function json_(obj) { return reply_(obj, null); }

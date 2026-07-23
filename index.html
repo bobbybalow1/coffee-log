@@ -89,6 +89,7 @@
   .btn-mark{background:var(--hot);color:var(--accent-ink)}
   .btn-ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
   .btn-ghost:hover{color:var(--ink)}
+  .btn-stop{background:transparent;color:var(--bad);border:1px solid var(--bad)}
   button:disabled{opacity:.4;cursor:not-allowed}
 
   /* ---------- Roast tab layout ---------- */
@@ -132,9 +133,11 @@
   td{padding:6px 8px;vertical-align:middle;font-size:13px}
   td .pname{font-size:13px;color:var(--ink)}
   td input{padding:7px 8px;font-family:var(--mono);text-align:right;font-variant-numeric:tabular-nums}
-  .phase-disabled{opacity:.4}
-  .p4toggle{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--muted)}
-  .p4toggle input{width:16px;height:16px;accent-color:var(--accent)}
+  .phase-off .pname{color:var(--muted);text-decoration:line-through}
+  .phase-off input{opacity:.45}
+  .phase-toggle{background:transparent;border:1px solid var(--line);color:var(--muted);
+    border-radius:6px;width:26px;height:26px;cursor:pointer;font-size:13px;line-height:1;padding:0}
+  .phase-toggle:hover{color:var(--accent);border-color:var(--accent)}
   .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
 
   /* ---------- Curve ---------- */
@@ -281,8 +284,14 @@
   <section class="pane active" id="pane-roast">
 
     <div class="batchstrip">
-      <div><label for="country">Country</label><input type="text" id="country" placeholder="Ethiopia"></div>
-      <div><label for="farm">Farm / Region</label><input type="text" id="farm" placeholder="Yirgacheffe"></div>
+      <div><label for="country">Country</label>
+        <input type="text" id="country" list="countryList" placeholder="Ethiopia" autocomplete="off">
+        <datalist id="countryList"></datalist>
+      </div>
+      <div><label for="farm">Farm / Region</label>
+        <input type="text" id="farm" list="farmList" placeholder="Yirgacheffe" autocomplete="off">
+        <datalist id="farmList"></datalist>
+      </div>
       <div><label for="process">Process</label>
         <select id="process">
           <option>Washed</option><option>Natural (Dry)</option><option>Honey</option>
@@ -310,6 +319,7 @@
           <div class="timer-btns">
             <button class="btn-primary" id="btnStart">Start roast</button>
             <button class="btn-mark" id="btnMark" disabled>Mark phase</button>
+            <button class="btn-stop" id="btnStop" disabled>Stop roast</button>
             <button class="btn-ghost" id="btnReset">Reset timer</button>
           </div>
         </div>
@@ -325,13 +335,9 @@
 
         <div class="tablewrap">
         <table>
-          <thead><tr><th>Phase</th><th style="text-align:right">Temp (°F)</th><th style="text-align:right">Duration (min)</th></tr></thead>
+          <thead><tr><th>Phase</th><th style="text-align:right">Temp (°F)</th><th style="text-align:right">Duration (m:ss)</th><th></th></tr></thead>
           <tbody id="phaseRows"></tbody>
         </table>
-        </div>
-        <div class="p4toggle">
-          <input type="checkbox" id="p4on">
-          <label for="p4on" style="margin:0;text-transform:none;letter-spacing:0">Add Additional Step</label>
         </div>
 
         <div class="curve-wrap">
@@ -516,26 +522,28 @@ function buildPhaseRows(){
   tb.innerHTML = "";
   PHASES.forEach(p=>{
     const tr = document.createElement("tr");
-    tr.className = p.enabled ? "" : "phase-disabled";
+    tr.className = p.enabled ? "" : "phase-off";
+    const dis = p.enabled ? "" : "disabled";
     tr.innerHTML =
       '<td><span class="pname">'+p.name+'</span></td>'+
-      '<td><input type="number" inputmode="decimal" id="'+p.key+'temp" '+(p.enabled?"":"disabled")+' placeholder="—"></td>'+
-      '<td><input type="number" inputmode="decimal" step="0.1" id="'+p.key+'dur" '+(p.enabled?"":"disabled")+' placeholder="—"></td>';
+      '<td><input type="number" inputmode="decimal" id="'+p.key+'temp" '+dis+' placeholder="'+(p.enabled?"—":"N/A")+'"></td>'+
+      '<td><input type="text" inputmode="text" id="'+p.key+'dur" '+dis+' placeholder="'+(p.enabled?"m:ss":"N/A")+'"></td>'+
+      '<td><button type="button" class="phase-toggle" data-key="'+p.key+'" title="'+(p.enabled?"Remove this phase":"Add this phase")+'" aria-label="'+(p.enabled?"Remove":"Add")+' '+p.name+'">'+(p.enabled?"✕":"+")+'</button></td>';
     tb.appendChild(tr);
   });
   PHASES.forEach(p=>{
     const t=$(p.key+"temp"), d=$(p.key+"dur");
     if(t){ if(prev[p.key+"temp"]!=null) t.value=prev[p.key+"temp"]; t.addEventListener("input", render); }
-    if(d){ if(prev[p.key+"dur"]!=null) d.value=prev[p.key+"dur"]; d.addEventListener("input", render); }
+    if(d){ if(prev[p.key+"dur"]!=null) d.value=prev[p.key+"dur"]; d.addEventListener("input", render); d.addEventListener("change", ()=>normalizeDur(d)); }
   });
+  tb.querySelectorAll(".phase-toggle").forEach(b=>b.addEventListener("click", ()=>{
+    const p = PHASES.find(x=>x.key===b.dataset.key);
+    p.enabled = !p.enabled;
+    buildPhaseRows();
+    render();
+  }));
 }
 buildPhaseRows();
-
-$("p4on").addEventListener("change", e=>{
-  PHASES[3].enabled = e.target.checked;
-  buildPhaseRows();
-  render();
-});
 
 /* ---------- stars (half-step, with hover preview) ---------- */
 const STAR_PATH = "M15 2 l3.8 7.7 8.5 1.2 -6.1 6 1.4 8.5 -7.6 -4 -7.6 4 1.4 -8.5 -6.1 -6 8.5 -1.2 Z";
@@ -591,6 +599,36 @@ function fmt(ms){
   const s = Math.floor(ms/1000);
   return String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
 }
+const isNum = x => typeof x==="number" && isFinite(x);
+// decimal minutes -> "m:ss" for display
+function minToClock(mins){
+  if(mins==null || !isFinite(mins)) return "";
+  const total = Math.round(mins*60);
+  return Math.floor(total/60)+":"+String(total%60).padStart(2,"0");
+}
+// "m:ss", "m ss", or a decimal number of minutes -> decimal minutes
+function clockToMin(str){
+  if(str==null) return null;
+  str = String(str).trim();
+  if(str==="") return null;
+  let sep = null;
+  if(str.indexOf(":")>=0) sep = ":";
+  else if(/\s/.test(str)) sep = /\s+/;       // "6 30" = 6 min 30 sec (easy on a phone)
+  if(sep){
+    const p = str.split(sep);
+    const m = parseFloat(p[0]||"0"), s = parseFloat(p[1]||"0");
+    if(!isFinite(m) || !isFinite(s)) return null;
+    return m + s/60;
+  }
+  const v = parseFloat(str);                 // "6.5" = 6 min 30 sec
+  return isFinite(v) ? v : null;
+}
+// reformat a duration field to canonical m:ss after the user finishes typing
+function normalizeDur(el){
+  const m = clockToMin(el.value);
+  el.value = (m==null ? "" : minToClock(m));
+  render();
+}
 function tick(){
   if(!timer.running) return;
   const now = Date.now();
@@ -602,7 +640,7 @@ $("btnStart").addEventListener("click", ()=>{
   timer.t0 = Date.now(); timer.phaseStart = timer.t0; timer.idx = 0; timer.running = true;
   timer.fcMs = null; timer.scMs = null;
   $("btnStart").disabled = true; $("btnMark").disabled = false;
-  $("btnFC").disabled = false; $("btnSC").disabled = false;
+  $("btnFC").disabled = false; $("btnSC").disabled = false; $("btnStop").disabled = false;
   $("finishDot").classList.remove("show");
   paintCracks();
   const ap = activePhases();
@@ -614,7 +652,7 @@ $("btnMark").addEventListener("click", ()=>{
   const ap = activePhases();
   const cur = ap[timer.idx];
   const mins = (Date.now()-timer.phaseStart)/60000;
-  $(cur.key+"dur").value = mins.toFixed(2);
+  $(cur.key+"dur").value = minToClock(mins);
   timer.phaseStart = Date.now();
   $("tPhaseClock").textContent = "00:00";
   timer.idx++;
@@ -623,7 +661,7 @@ $("btnMark").addEventListener("click", ()=>{
     cancelAnimationFrame(timer.raf);
     $("tPhase").textContent = "Done";
     $("btnMark").disabled = true;
-    $("btnFC").disabled = true; $("btnSC").disabled = true;
+    $("btnFC").disabled = true; $("btnSC").disabled = true; $("btnStop").disabled = true;
     $("btnStart").disabled = false;
     $("finishDot").classList.add("show");   // nudge: weigh-out + notes await on the Finish tab
   } else {
@@ -633,12 +671,29 @@ $("btnMark").addEventListener("click", ()=>{
   const tEl = $(cur.key+"temp");
   if(tEl){ tEl.focus(); tEl.select(); }
 });
+// Stop roast: record the in-progress phase's time and end now, even if phases remain
+$("btnStop").addEventListener("click", ()=>{
+  if(!timer.running) return;
+  const ap = activePhases();
+  const cur = ap[timer.idx];
+  if(cur){
+    const mins = (Date.now()-timer.phaseStart)/60000;
+    $(cur.key+"dur").value = minToClock(mins);
+  }
+  timer.running = false;
+  cancelAnimationFrame(timer.raf);
+  $("tPhase").textContent = "Stopped";
+  $("btnMark").disabled = true; $("btnFC").disabled = true; $("btnSC").disabled = true; $("btnStop").disabled = true;
+  $("btnStart").disabled = false;
+  $("finishDot").classList.add("show");
+  render();
+});
 $("btnReset").addEventListener("click", ()=>{
   timer.running=false; cancelAnimationFrame(timer.raf);
   timer.t0=null; timer.idx=0; timer.fcMs=null; timer.scMs=null;
   $("tClock").textContent="00:00"; $("tPhaseClock").textContent="00:00"; $("tPhase").textContent="Ready";
   $("btnStart").disabled=false; $("btnMark").disabled=true;
-  $("btnFC").disabled=true; $("btnSC").disabled=true;
+  $("btnFC").disabled=true; $("btnSC").disabled=true; $("btnStop").disabled=true;
   $("finishDot").classList.remove("show");
   paintCracks(); render();
 });
@@ -663,8 +718,12 @@ $("btnSC").addEventListener("click", ()=>markCrack("sc"));
 
 /* ---------- computed readouts ---------- */
 function num(id){ const v=parseFloat(($(id)||{}).value); return isFinite(v)?v:null; }
+function durVal(id){ const el=$(id); return el ? clockToMin(el.value) : null; }   // m:ss -> minutes
 function gather(){
   const country = $("country").value.trim(), farm = $("farm").value.trim();
+  // removed phases write "N/A" so the sheet records that the step wasn't done
+  const pt = (i,id)=> PHASES[i].enabled ? num(id)    : "N/A";
+  const pd = (i,id)=> PHASES[i].enabled ? durVal(id) : "N/A";
   return {
     timestamp:new Date().toISOString(),
     date:$("date").value,
@@ -672,11 +731,10 @@ function gather(){
     origin: beanLabel(country, farm),   // combined, kept for the sheet's legacy Origin column
     process:$("process").value, preheated:$("preheated").checked,
     green:num("green"), roasted:num("roasted"),
-    p1temp:num("p1temp"), p1dur:num("p1dur"),
-    p2temp:num("p2temp"), p2dur:num("p2dur"),
-    p3temp:num("p3temp"), p3dur:num("p3dur"),
-    p4temp:PHASES[3].enabled?num("p4temp"):null,
-    p4dur :PHASES[3].enabled?num("p4dur") :null,
+    p1temp:pt(0,"p1temp"), p1dur:pd(0,"p1dur"),
+    p2temp:pt(1,"p2temp"), p2dur:pd(1,"p2dur"),
+    p3temp:pt(2,"p3temp"), p3dur:pd(2,"p3dur"),
+    p4temp:pt(3,"p4temp"), p4dur:pd(3,"p4dur"),
     fcMin: timer.fcMs!=null ? +(timer.fcMs/60000).toFixed(2) : null,
     scMin: timer.scMs!=null ? +(timer.scMs/60000).toFixed(2) : null,
     rating, favorite, notes:$("notes").value.trim()
@@ -687,12 +745,13 @@ function render(){
   if(d.green && d.roasted && d.roasted <= d.green){
     $("rLoss").innerHTML = ((d.green-d.roasted)/d.green*100).toFixed(1)+'<small> %</small>';
   } else $("rLoss").textContent = "—";
-  const durs=[d.p1dur,d.p2dur,d.p3dur,d.p4dur].filter(x=>x!=null);
+  // total time (only real numbers — skips removed phases' "N/A")
+  const durs=[d.p1dur,d.p2dur,d.p3dur,d.p4dur].filter(isNum);
   const total = durs.reduce((a,b)=>a+b,0);
-  $("rTotal").innerHTML = total>0 ? total.toFixed(1)+'<small> min</small>' : "—";
+  $("rTotal").innerHTML = total>0 ? minToClock(total)+'<small> m:ss</small>' : "—";
   if(d.fcMin!=null && total>0){
     $("rDtr").innerHTML = (Math.max(0,(total-d.fcMin))/total*100).toFixed(0)+'<small> %</small>';
-  } else if(d.p3dur!=null && total>0){
+  } else if(isNum(d.p3dur) && total>0){
     $("rDtr").innerHTML = (d.p3dur/total*100).toFixed(0)+'<small> %</small>';
   } else $("rDtr").textContent="—";
   drawCurve(d, total);
@@ -702,7 +761,7 @@ function render(){
 function phasePts(src){
   let t=0; const pts=[];
   [[src.p1temp,src.p1dur],[src.p2temp,src.p2dur],[src.p3temp,src.p3dur],[src.p4temp,src.p4dur]]
-    .forEach(([temp,dur])=>{ if(dur!=null){ t+=dur; if(temp!=null) pts.push({x:t,y:temp}); } });
+    .forEach(([temp,dur])=>{ if(isNum(dur)){ t+=dur; if(isNum(temp)) pts.push({x:t,y:temp}); } });
   return pts;
 }
 function drawCurve(d, total){
@@ -824,18 +883,18 @@ function renderRefPanel(){
 
   const steps = [["Drying",cur.p1temp,cur.p1dur],["Roasting",cur.p2temp,cur.p2dur],
                  ["Developing",cur.p3temp,cur.p3dur],["Additional",cur.p4temp,cur.p4dur]]
-    .filter(s=>s[1]!=null || s[2]!=null);
+    .filter(s=>isNum(s[1]) || isNum(s[2]));
   const fcTxt = cur.fcMin!=null ? fmt(cur.fcMin*60000) : "—";
   body.innerHTML =
     '<div class="refmeta">'+
-      '<span>total <b>'+(cur.totalMin!=null?cur.totalMin+" min":"—")+'</b></span>'+
+      '<span>total <b>'+(cur.totalMin!=null?minToClock(cur.totalMin):"—")+'</b></span>'+
       '<span>FC <b>'+fcTxt+'</b></span>'+
       '<span>loss <b>'+(cur.loss!=null?cur.loss+"%":"—")+'</b></span>'+
       '<span class="refstars">'+starGlyphs(cur.rating)+'</span>'+
     '</div>'+
     '<div class="tablewrap"><table class="refsteps">'+
-      '<thead><tr><th>Step</th><th style="text-align:right">Temp</th><th style="text-align:right">Min</th></tr></thead><tbody>'+
-      steps.map(s=>'<tr><td>'+s[0]+'</td><td style="text-align:right">'+(s[1]!=null?s[1]+"°":"—")+'</td><td style="text-align:right">'+(s[2]!=null?s[2]:"—")+'</td></tr>').join("")+
+      '<thead><tr><th>Step</th><th style="text-align:right">Temp</th><th style="text-align:right">m:ss</th></tr></thead><tbody>'+
+      steps.map(s=>'<tr><td>'+s[0]+'</td><td style="text-align:right">'+(isNum(s[1])?s[1]+"°":"—")+'</td><td style="text-align:right">'+(isNum(s[2])?minToClock(s[2]):"—")+'</td></tr>').join("")+
     '</tbody></table></div>'+
     (cur.notes ? '<p class="refnotes">“'+cur.notes+'”</p>' : "");
   render();   // refresh ghost overlay
@@ -862,7 +921,7 @@ function pinReference(r){
 /* ---------- bind batch inputs ---------- */
 ["date","process","green","roasted","preheated","notes"]
   .forEach(id=>$(id).addEventListener("input", render));
-["country","farm"].forEach(id=>$(id).addEventListener("input", renderRefPanel));
+["country","farm"].forEach(id=>$(id).addEventListener("input", ()=>{ populateOrigins(); renderRefPanel(); }));
 
 /* ---------- save to sheet ---------- */
 function setStatus(msg, kind){ const s=$("status"); s.textContent=msg; s.className="status "+(kind||""); }
@@ -885,15 +944,10 @@ function patchHistory(d){
   const i = roastHistory.findIndex(x=>x.savedAt===editingSavedAt);
   if(i<0) return;
   const loss = (d.green&&d.roasted) ? +(((d.green-d.roasted)/d.green)*100).toFixed(1) : null;
-  const durs = [d.p1dur,d.p2dur,d.p3dur,d.p4dur].filter(x=>x!=null);
+  const durs = [d.p1dur,d.p2dur,d.p3dur,d.p4dur].filter(isNum);
   const total = durs.length ? +durs.reduce((a,b)=>a+b,0).toFixed(1) : null;
-  roastHistory[i] = { savedAt:editingSavedAt, date:d.date,
-    country:d.country, farm:d.farm, origin:d.origin, process:d.process,
-    preheated:d.preheated, green:d.green, roasted:d.roasted,
-    p1temp:d.p1temp,p1dur:d.p1dur,p2temp:d.p2temp,p2dur:d.p2dur,
-    p3temp:d.p3temp,p3dur:d.p3dur,p4temp:d.p4temp,p4dur:d.p4dur,
-    fcMin:d.fcMin,scMin:d.scMin, rating:d.rating, favorite:d.favorite, notes:d.notes,
-    loss, totalMin:total };
+  // route through normalizeRoast so "N/A" phases and the p1on…p4on flags match a fresh sheet load
+  roastHistory[i] = normalizeRoast(Object.assign({}, d, { savedAt:editingSavedAt, loss, totalMin:total }));
   rebuildFilterOptions(); renderHistory(); renderRefPanel();
 }
 
@@ -902,14 +956,16 @@ function clearForm(){
   ["country","farm","green","roasted","notes"].forEach(id=>$(id).value="");
   $("process").selectedIndex = 0;
   $("preheated").checked = true;
-  PHASES[3].enabled=false; $("p4on").checked=false; buildPhaseRows();
+  // reset phases to the default set: Drying, Roasting, Developing on; Additional off
+  PHASES[0].enabled=true; PHASES[1].enabled=true; PHASES[2].enabled=true; PHASES[3].enabled=false;
+  buildPhaseRows();
   ["p1temp","p1dur","p2temp","p2dur","p3temp","p3dur","p4temp","p4dur"].forEach(id=>{ const el=$(id); if(el) el.value=""; });
   rating=0; paintStars();
   favorite=false; paintFav();
   timer.running=false; cancelAnimationFrame(timer.raf);
   timer.t0=null; timer.idx=0; timer.fcMs=null; timer.scMs=null;
   $("tClock").textContent="00:00"; $("tPhaseClock").textContent="00:00"; $("tPhase").textContent="Ready";
-  $("btnStart").disabled=false; $("btnMark").disabled=true; $("btnFC").disabled=true; $("btnSC").disabled=true;
+  $("btnStart").disabled=false; $("btnMark").disabled=true; $("btnFC").disabled=true; $("btnSC").disabled=true; $("btnStop").disabled=true;
   $("finishDot").classList.remove("show");
   pinnedRef=null; selectedRefId=null;
   paintCracks(); setEditing(null); renderRefPanel(); render(); setStatus("");
@@ -964,8 +1020,8 @@ function addToLog(d){
   let html='<table><thead><tr><th>Date</th><th>Bean</th><th>Loss%</th><th>Total</th><th>★</th></tr></thead><tbody>';
   session.forEach(r=>{
     const loss=(r.green&&r.roasted)?((r.green-r.roasted)/r.green*100).toFixed(1):"—";
-    const tot=[r.p1dur,r.p2dur,r.p3dur,r.p4dur].filter(x=>x!=null).reduce((a,b)=>a+b,0);
-    html+='<tr><td>'+r.date+'</td><td class="txt">'+beanLabel(r.country,r.farm)+'</td><td>'+loss+'</td><td>'+(tot?tot.toFixed(1):"—")+'</td><td>'+(r.rating||"—")+'</td></tr>';
+    const tot=[r.p1dur,r.p2dur,r.p3dur,r.p4dur].filter(isNum).reduce((a,b)=>a+b,0);
+    html+='<tr><td>'+r.date+'</td><td class="txt">'+beanLabel(r.country,r.farm)+'</td><td>'+loss+'</td><td>'+(tot?minToClock(tot):"—")+'</td><td>'+(r.rating||"—")+'</td></tr>';
   });
   html+='</tbody></table>';
   body.innerHTML=html;
@@ -1042,7 +1098,10 @@ $("btnTest").addEventListener("click", testConnection);
 /* Sheet cells come back as numbers/dates/strings/blanks — tidy them for the app.
    Rows saved before the country/farm split get their origin parsed apart here. */
 function normalizeRoast(r){
-  const n = v => (v==="" || v==null) ? null : (typeof v==="number" ? v : (isFinite(parseFloat(v))?parseFloat(v):v));
+  const isNAcell = v => v==="N/A" || v==="-" || v==="n/a";
+  // numeric value, but treat the "phase not done" sentinel as empty
+  const n = v => (v==="" || v==null || isNAcell(v)) ? null : (typeof v==="number" ? v : (isFinite(parseFloat(v))?parseFloat(v):v));
+  const hasNum = v => v!=null && v!=="" && !isNAcell(v) && isFinite(parseFloat(v));
   const origin = r.origin || "";
   let country = (r.country||"").toString().trim();
   let farm    = (r.farm||"").toString().trim();
@@ -1057,6 +1116,11 @@ function normalizeRoast(r){
     green:n(r.green), roasted:n(r.roasted),
     p1temp:n(r.p1temp), p1dur:n(r.p1dur), p2temp:n(r.p2temp), p2dur:n(r.p2dur),
     p3temp:n(r.p3temp), p3dur:n(r.p3dur), p4temp:n(r.p4temp), p4dur:n(r.p4dur),
+    // which phases were actually done: I-III default on unless marked N/A; IV on only if it has data
+    p1on: !(isNAcell(r.p1temp) || isNAcell(r.p1dur)),
+    p2on: !(isNAcell(r.p2temp) || isNAcell(r.p2dur)),
+    p3on: !(isNAcell(r.p3temp) || isNAcell(r.p3dur)),
+    p4on: hasNum(r.p4temp) || hasNum(r.p4dur),
     fcMin:n(r.fcMin), scMin:n(r.scMin),
     rating:n(r.rating)||0, notes:r.notes || "",
     favorite: r.favorite === true || r.favorite === "TRUE" || r.favorite === "true",
@@ -1105,7 +1169,28 @@ function sortRoasts(rows){
   });
 }
 
+// Build country/farm autocomplete from previously logged roasts (plus a few common
+// starters), so suggestions are useful before you've saved much.
+const COUNTRY_SEEDS = ["Ethiopia","Colombia","Guatemala","Brazil","Kenya","Costa Rica","Sumatra"];
+function fillDatalist(id, values, seeds){
+  const dl = $(id); if(!dl) return;
+  const seen = new Set(), out = [];
+  values.concat(seeds).forEach(v=>{
+    v = (v||"").trim();
+    if(v && !seen.has(v.toLowerCase())){ seen.add(v.toLowerCase()); out.push(v); }
+  });
+  dl.innerHTML = out.map(o=>'<option value="'+o.replace(/"/g,"&quot;")+'">').join("");
+}
+function populateOrigins(){
+  fillDatalist("countryList", roastHistory.map(r=>r.country), COUNTRY_SEEDS);
+  // farm suggestions narrow to the country being typed, when there is one
+  const c = $("country").value.trim().toLowerCase();
+  const farms = roastHistory.filter(r=>!c || (r.country||"").toLowerCase()===c).map(r=>r.farm);
+  fillDatalist("farmList", farms, []);
+}
+
 function renderHistory(){
+  populateOrigins();
   const body = $("histBody");
   const needle = filt.q;
   let rows = roastHistory.filter(r=>
@@ -1127,7 +1212,7 @@ function renderHistory(){
     html+='<tr class="hist-row" data-i="'+idx+'">'+
       '<td><button class="hist-fav'+(r.favorite?' on':'')+'" data-i="'+idx+'" aria-label="Toggle favorite">'+(r.favorite?'♥':'♡')+'</button></td>'+
       '<td>'+(r.date||"—")+'</td><td class="txt">'+(r.country||"—")+'</td><td class="txt">'+(r.farm||"—")+'</td><td class="txt">'+(r.process||"—")+'</td>'+
-      '<td>'+(r.loss!=null?r.loss:"—")+'</td><td>'+(r.totalMin!=null?r.totalMin:"—")+'</td>'+
+      '<td>'+(r.loss!=null?r.loss:"—")+'</td><td>'+(r.totalMin!=null?minToClock(r.totalMin):"—")+'</td>'+
       '<td>'+(r.rating||"—")+'</td>'+
       '<td class="hist-load ref-pin" data-i="'+idx+'">Ref</td>'+
       '<td class="hist-load">Edit ›</td>'+
@@ -1210,19 +1295,24 @@ function deleteRoast(r){
 /* Pull a saved roast back into the form so you can view its curve or re-roast it. */
 function loadRoast(r){
   const setVal = (id,v)=>{ const el=$(id); if(el) el.value = (v==null?"":v); };
+  const setDur = (id,v)=>{ const el=$(id); if(el) el.value = (isNum(v)?minToClock(v):""); };
   setVal("date", r.date); setVal("country", r.country); setVal("farm", r.farm);
   setVal("green", r.green); setVal("roasted", r.roasted);
   setVal("notes", r.notes);
   if(r.process) $("process").value = r.process;
   $("preheated").checked = !!r.preheated;
 
-  const needP4 = (r.p4temp!=null || r.p4dur!=null);
-  $("p4on").checked = needP4; PHASES[3].enabled = needP4; buildPhaseRows();
+  // restore which phases were done (a removed phase was saved as N/A)
+  PHASES[0].enabled = r.p1on !== false;
+  PHASES[1].enabled = r.p2on !== false;
+  PHASES[2].enabled = r.p3on !== false;
+  PHASES[3].enabled = !!r.p4on;
+  buildPhaseRows();
 
-  setVal("p1temp", r.p1temp); setVal("p1dur", r.p1dur);
-  setVal("p2temp", r.p2temp); setVal("p2dur", r.p2dur);
-  setVal("p3temp", r.p3temp); setVal("p3dur", r.p3dur);
-  if(needP4){ setVal("p4temp", r.p4temp); setVal("p4dur", r.p4dur); }
+  if(PHASES[0].enabled){ setVal("p1temp", r.p1temp); setDur("p1dur", r.p1dur); }
+  if(PHASES[1].enabled){ setVal("p2temp", r.p2temp); setDur("p2dur", r.p2dur); }
+  if(PHASES[2].enabled){ setVal("p3temp", r.p3temp); setDur("p3dur", r.p3dur); }
+  if(PHASES[3].enabled){ setVal("p4temp", r.p4temp); setDur("p4dur", r.p4dur); }
 
   timer.fcMs = r.fcMin!=null ? r.fcMin*60000 : null;
   timer.scMs = r.scMin!=null ? r.scMin*60000 : null;
