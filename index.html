@@ -105,6 +105,8 @@
   .btn-ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
   .btn-ghost:hover{color:var(--ink)}
   .btn-stop{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+  .btn-next{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  .btn-next:hover{background:var(--accent);color:var(--accent-ink)}
   button:disabled{opacity:.4;cursor:not-allowed}
 
   /* ---------- Roast tab layout ---------- */
@@ -130,7 +132,9 @@
   .clock .subclock{display:block;font-size:12px;font-weight:400;letter-spacing:.06em;
                    color:var(--muted);font-family:var(--sans)}
   .clock .subclock b{color:var(--ink);font-weight:600}
-  .timer-btns{display:flex;flex-direction:column;gap:8px;min-width:150px}
+  /* two columns so the stack stays short next to the clock; Start spans both */
+  .timer-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1 1 300px;max-width:460px}
+  .timer-btns .btn-primary{grid-column:1 / -1}
 
   /* ---------- Cracks ---------- */
   .cracks{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
@@ -202,6 +206,8 @@
   .readout .v small{font-size:12px;color:var(--muted);font-weight:400}
   .savebar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px}
   .status{font-family:var(--mono);font-size:12px;color:var(--muted)}
+  .roast-status{margin:10px 0 0;text-align:right}
+  .roast-status:empty{display:none}
   .status.ok{color:var(--good)} .status.err{color:var(--bad)}
 
   /* ---------- History tab ---------- */
@@ -370,6 +376,7 @@
             <button class="btn-mark" id="btnMark" disabled>Mark phase</button>
             <button class="btn-stop" id="btnStop" disabled>Stop roast</button>
             <button class="btn-ghost" id="btnReset">Reset timer</button>
+            <button class="btn-next" id="btnNext" title="Save this roast, then clear everything for the next one">Next roast</button>
           </div>
         </div>
 
@@ -381,6 +388,8 @@
             <span><b>SC</b><span id="scTime">—</span></span>
           </div>
         </div>
+
+        <div class="status roast-status" id="roastStatus"></div>
 
         <div class="tablewrap">
         <table>
@@ -979,6 +988,7 @@ function setStatus(msg, kind){
   const cls = "status "+(kind||"");
   const s=$("status"); s.textContent=msg; s.className=cls;
   const es=$("editStatus"); if(es){ es.textContent=msg; es.className=cls; }
+  const rs=$("roastStatus"); if(rs){ rs.textContent=msg; rs.className=cls+" roast-status"; }
 }
 
 function reflectUrlSaved(){
@@ -1036,11 +1046,13 @@ function clearForm(){
 }
 $("btnNew").addEventListener("click", clearForm);
 
+// resolves "ok" (landed in the sheet), "unconfirmed" (posted but couldn't read
+// back), or "fail" — "Next roast" only clears the form on "ok"
 async function saveRoast(){
   const url = $("url").value.trim();
   const d = gather();
-  if(!d.country){ setStatus("Add a country first.", "err"); switchTab("tabRoast"); $("country").focus(); return; }
-  if(!url){ setStatus("Add your Apps Script URL in Connection settings.", "err"); switchTab("tabHistory"); $("settings").open=true; return; }
+  if(!d.country){ setStatus("Add a country first.", "err"); switchTab("tabRoast"); $("country").focus(); return "fail"; }
+  if(!url){ setStatus("Add your Apps Script URL in Connection settings.", "err"); switchTab("tabHistory"); $("settings").open=true; return "fail"; }
   const editing = editingSavedAt;
   if(editing){ d.action = "update"; d.savedAt = editing; }
   setStatus(editing ? "Updating…" : "Saving…");
@@ -1056,8 +1068,10 @@ async function saveRoast(){
       // stay in edit mode so further tweaks Update the same row (instead of
       // creating a new roast); "Cancel" or "New roast" exits editing
       setStatus("Updated ✓ — saved to your sheet.", "ok");
-    } else {
-      setStatus("Saving… confirming…");
+      return "ok";
+    }
+    setStatus("Saving… confirming…");
+    return await new Promise(resolve=>{
       jsonpGet(url, (data)=>{
         const rows = (data && data.roasts) || [];
         const ts = (d.timestamp||"").slice(0,19);
@@ -1065,15 +1079,45 @@ async function saveRoast(){
           roastHistory = rows.map(normalizeRoast);
           rebuildFilterOptions(); renderHistory(); renderRefPanel(); addToLog(d);
           setStatus("Saved ✓ — confirmed in your sheet ("+rows.length+" total).", "ok");
+          resolve("ok");
         } else {
           setStatus("It didn't land in the sheet — your live Apps Script is out of date. See the fix below.", "err");
+          resolve("fail");
         }
-      }, ()=> setStatus("Saved, but couldn't read back to confirm (connection issue).", "err"));
-    }
+      }, ()=>{
+        setStatus("Saved, but couldn't read back to confirm (connection issue).", "err");
+        resolve("unconfirmed");
+      });
+    });
   }catch(err){
     setStatus("Couldn't reach the sheet: "+err.message, "err");
+    return "fail";
   }
 }
+
+// Roast tab: save this roast and immediately reset for the next one, so
+// back-to-back roasts never need a trip to the Finish tab
+let nextBusy = false;
+async function nextRoast(){
+  if(nextBusy) return;
+  nextBusy = true;
+  const btn = $("btnNext");
+  btn.disabled = true;
+  const wasEditing = !!editingSavedAt;
+  try{
+    const res = await saveRoast();
+    if(res === "ok"){
+      clearForm();                                      // also exits edit mode and resets the timer
+      setStatus((wasEditing ? "Updated" : "Saved") + " ✓ — cleared and ready for the next roast.", "ok");
+    } else {
+      setStatus($("status").textContent + " Nothing was cleared.", "err");
+    }
+  } finally {
+    nextBusy = false;
+    btn.disabled = false;
+  }
+}
+$("btnNext").addEventListener("click", nextRoast);
 $("btnSave").addEventListener("click", saveRoast);
 $("btnUpdate").addEventListener("click", saveRoast);
 $("btnCancelEdit").addEventListener("click", clearForm);
