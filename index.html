@@ -1072,19 +1072,26 @@ async function saveRoast(){
     }
     setStatus("Saving… confirming…");
     return await new Promise(resolve=>{
-      jsonpGet(url, (data)=>{
+      jsonpGet(url, (data, ms)=>{
+        noteConfirm(ms, "ok");
         const rows = (data && data.roasts) || [];
         const ts = (d.timestamp||"").slice(0,19);
         if(rows.some(r=>String(r.savedAt).slice(0,19)===ts)){
           roastHistory = rows.map(normalizeRoast);
           rebuildFilterOptions(); renderHistory(); renderRefPanel(); addToLog(d);
-          setStatus("Saved ✓ — confirmed in your sheet ("+rows.length+" total).", "ok");
+          // flag a confirm that's flirting with the cutoff — that's the shape of
+          // an intermittent "couldn't read back" long before it starts failing
+          const tight = ms > SAVE_CONFIRM_MS * 0.66;
+          setStatus("Saved ✓ — confirmed in your sheet ("+rows.length+" total)."
+            + (tight ? " Confirming took "+(ms/1000).toFixed(1)+"s, close to the "+(SAVE_CONFIRM_MS/1000)+"s limit." : ""),
+            tight ? "warn" : "ok");
           resolve("ok");
         } else {
           setStatus("It didn't land in the sheet — your live Apps Script is out of date. See the fix below.", "err");
           resolve("fail");
         }
       }, (err)=>{
+        noteConfirm(err && err.ms, (err && err.reason) || "failed");
         setStatus(jsonpTrouble(err, "Saved to your sheet, but couldn't read it back to confirm"), "err");
         resolve("unconfirmed");
       });
@@ -1163,6 +1170,28 @@ function setHistStatus(msg, kind){ const s=$("histStatus"); s.textContent=msg||"
 // means 13 seconds or never.
 // How long a save's confirm-read waits before giving up.
 const SAVE_CONFIRM_MS = 12000;
+
+/* The confirm-read's timing is the one number that explains an intermittent
+   "couldn't read back". A read on its own takes ~2.6s; the read that follows a
+   save may be queued behind the write, and if healthy saves already sit near
+   the cutoff then the failures are just that distribution's tail crossing it.
+   Kept across reloads so a few ordinary roasts build the picture — waiting to
+   catch a failure live is much slower. */
+const CONFIRM_LOG_KEY = "roastConfirmLog";
+let confirmLog = (()=>{ try{ return JSON.parse(store.get(CONFIRM_LOG_KEY) || "[]"); }catch(e){ return []; } })();
+function noteConfirm(ms, outcome){
+  confirmLog.push({ ms: (typeof ms === "number" ? ms : null), outcome: outcome || "?" });
+  confirmLog = confirmLog.slice(-10);
+  store.set(CONFIRM_LOG_KEY, JSON.stringify(confirmLog));
+}
+function confirmSummary(){
+  if(!confirmLog.length) return "";
+  const each = confirmLog.map(e=>(e.outcome === "ok" ? "" : "✗") + (e.ms != null ? (e.ms/1000).toFixed(1)+"s" : "?"));
+  const times = confirmLog.map(e=>e.ms).filter(m=>m != null);
+  const worst = times.length ? Math.max.apply(null, times) : null;
+  return " Recent save-confirms: " + each.join(", ")
+    + (worst != null ? " (slowest "+(worst/1000).toFixed(1)+"s of "+(SAVE_CONFIRM_MS/1000)+"s allowed)" : "") + ".";
+}
 
 function jsonpGet(url, onData, onError, opts){
   opts = opts || {};
@@ -1244,6 +1273,7 @@ function testConnection(){
       const slow = ms > SAVE_CONFIRM_MS * 0.66;
       el.textContent = "Connected ✓ — "+n+" roast"+(n===1?"":"s")+" in your sheet, answered in "+took+"."
         + (slow ? " That's close to the "+(SAVE_CONFIRM_MS/1000)+"s cutoff saving uses, which would explain a save that can't confirm." : "");
+      el.textContent += confirmSummary();
       el.className = "saved-note " + (slow ? "warn" : "ok");
     } else {
       el.textContent="Reached it in "+took+", but it returned an error: "+(data&&data.message||"unknown")+".";
