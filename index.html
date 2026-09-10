@@ -1084,8 +1084,8 @@ async function saveRoast(){
           setStatus("It didn't land in the sheet — your live Apps Script is out of date. See the fix below.", "err");
           resolve("fail");
         }
-      }, ()=>{
-        setStatus("Saved, but couldn't read back to confirm (connection issue).", "err");
+      }, (err)=>{
+        setStatus(jsonpTrouble(err, "Saved to your sheet, but couldn't read it back to confirm"), "err");
         resolve("unconfirmed");
       });
     });
@@ -1150,16 +1150,64 @@ $("btnCsv").addEventListener("click", ()=>{
 /* ---------- history: read back from the sheet (JSONP) + filters ---------- */
 function setHistStatus(msg, kind){ const s=$("histStatus"); s.textContent=msg||""; s.className="status "+(kind||""); }
 
-function jsonpGet(url, onData, onError){
+// JSONP that can say WHAT went wrong. Three very different failures used to
+// look identical, and they need opposite fixes:
+//   "network"     — the script never fetched (bad URL, HTTP error, offline)
+//   "badResponse" — it fetched fine, but wasn't our JSONP: a Google sign-in
+//                   page, or plain JSON from a deployment ignoring ?callback=.
+//                   Such a page fails to PARSE, and a parse error never fires
+//                   script.onerror — only onload — so this looked like a timeout.
+//   "timeout"     — nothing came back in time; genuinely slow or hanging.
+// onData/onError also report elapsed ms, and a reply that lands after the
+// cutoff still gets timed via opts.onLate — that's how we learn whether "slow"
+// means 13 seconds or never.
+// How long a save's confirm-read waits before giving up.
+const SAVE_CONFIRM_MS = 12000;
+
+function jsonpGet(url, onData, onError, opts){
+  opts = opts || {};
   const cb = "emberCb_" + Date.now() + "_" + Math.floor(Math.random()*1e6);
   const script = document.createElement("script");
-  let done = false;
-  const cleanup = ()=>{ delete window[cb]; script.remove(); };
-  const t = setTimeout(()=>{ if(!done){ done=true; cleanup(); onError("timeout"); } }, 12000);
-  window[cb] = (data)=>{ if(done) return; done=true; clearTimeout(t); cleanup(); onData(data); };
-  script.onerror = ()=>{ if(done) return; done=true; clearTimeout(t); cleanup(); onError("network"); };
+  const clock = ()=> (window.performance && performance.now) ? performance.now() : Date.now();
+  const t0 = clock();
+  const since = ()=> Math.round(clock() - t0);
+  let settled = false, timer = null, lateTimer = null;
+
+  const cleanup = ()=>{
+    delete window[cb]; script.remove();
+    clearTimeout(timer); clearTimeout(lateTimer);
+  };
+  const settle = (fn)=>{ if(settled) return; settled = true; const ms = since(); cleanup(); fn(ms); };
+
+  window[cb] = (data)=>{
+    if(settled){ if(opts.onLate) opts.onLate(since()); cleanup(); return; }
+    settle(ms => onData(data, ms));
+  };
+  script.onerror = ()=> settle(ms => onError({ reason:"network", ms }));
+  // the callback fires while the script is being evaluated, so if load has
+  // completed and it still hasn't run, the response wasn't our JSONP
+  script.onload = ()=> setTimeout(()=>{ settle(ms => onError({ reason:"badResponse", ms })); }, 0);
+  timer = setTimeout(()=>{
+    if(settled) return;
+    settled = true;
+    const waited = since();
+    lateTimer = setTimeout(cleanup, opts.graceMs || 30000);  // keep listening, to time a late reply
+    onError({ reason:"timeout", ms:waited });
+  }, opts.timeoutMs || SAVE_CONFIRM_MS);
   script.src = url + (url.indexOf("?")>=0 ? "&" : "?") + "callback=" + cb;
   document.body.appendChild(script);
+}
+
+// One plain-language explanation per failure, with the timing that separates
+// "too slow" from "answering with the wrong thing".
+function jsonpTrouble(err, prefix){
+  const reason = err && err.reason, ms = err && err.ms;
+  const took = ms != null ? " (" + (ms/1000).toFixed(1) + "s)" : "";
+  if(reason === "badResponse")
+    return prefix + " — the URL replied" + took + " but didn't send roast data. That's usually the deployment's access not being set to “Anyone”, so it hands back a Google sign-in page instead. Open the /exec URL in a browser to see which.";
+  if(reason === "network")
+    return prefix + " — couldn't reach the URL at all" + took + ". Check the address and your connection; in an in-app preview this is expected, so open your hosted page instead.";
+  return prefix + " — no reply within" + took + ". The sheet may just be slow to respond. Use Test connection in Connection settings to time it.";
 }
 
 function loadHistory(){
@@ -1176,10 +1224,8 @@ function loadHistory(){
     } else {
       setHistStatus("Sheet responded with an error: " + (data && data.message || "unknown"), "err");
     }
-  }, (reason)=>{
-    setHistStatus(reason==="timeout"
-      ? "No response — if you're using the in-app preview, open your hosted page instead."
-      : "Couldn't reach the sheet. Check the URL and that you re-deployed a new version.", "err");
+  }, (err)=>{
+    setHistStatus(jsonpTrouble(err, "Couldn't load your history"), "err");
   });
 }
 
@@ -1188,20 +1234,31 @@ function testConnection(){
   const el = $("testStatus");
   if(!url){ el.textContent="Enter your Apps Script URL first."; el.className="saved-note warn"; return; }
   el.textContent="Testing…"; el.className="saved-note";
-  jsonpGet(url, (data)=>{
+  // SAVE_CONFIRM_MS is the budget the save read-back gets; this test waits far
+  // longer on purpose, so a sheet that's merely slow reports its real time
+  // instead of being cut off at the same place saving is.
+  jsonpGet(url, (data, ms)=>{
+    const took = (ms/1000).toFixed(1)+"s";
     if(data && data.status === "ok"){
       const n=(data.roasts||[]).length;
-      el.textContent="Connected ✓ — "+n+" roast"+(n===1?"":"s")+" in your sheet.";
-      el.className="saved-note ok";
+      const slow = ms > SAVE_CONFIRM_MS * 0.66;
+      el.textContent = "Connected ✓ — "+n+" roast"+(n===1?"":"s")+" in your sheet, answered in "+took+"."
+        + (slow ? " That's close to the "+(SAVE_CONFIRM_MS/1000)+"s cutoff saving uses, which would explain a save that can't confirm." : "");
+      el.className = "saved-note " + (slow ? "warn" : "ok");
     } else {
-      el.textContent="Reached it, but it returned an error: "+(data&&data.message||"unknown")+".";
+      el.textContent="Reached it in "+took+", but it returned an error: "+(data&&data.message||"unknown")+".";
       el.className="saved-note warn";
     }
-  }, (reason)=>{
-    el.textContent = reason==="timeout"
-      ? "No response. If you're in the in-app preview, this is expected — open your hosted page and test there."
-      : "Couldn't reach it. Check the URL, set the deployment's access to “Anyone,” and re-deploy a New version.";
+  }, (err)=>{
+    el.textContent = jsonpTrouble(err, "Test failed");
     el.className="saved-note warn";
+  }, {
+    timeoutMs: 30000,
+    onLate: (ms)=>{
+      el.textContent = "The sheet did reply, but it took "+(ms/1000).toFixed(1)+"s — far past the "
+        + (SAVE_CONFIRM_MS/1000) + "s saving allows. That's the read-back failure: too slow, not unreachable.";
+      el.className="saved-note warn";
+    }
   });
 }
 $("btnTest").addEventListener("click", testConnection);
