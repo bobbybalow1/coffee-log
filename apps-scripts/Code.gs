@@ -71,10 +71,11 @@ var HEADER_ALIASES = {
   notes:["notes","note","tastingnotes"]
 };
 
-// Read-only columns the OLD backend maintained. We don't write these (they're
-// derived), but if a row already has them we prefer the stored value over
-// recomputing — so times/loss keep showing even when a per-phase cell isn't a
-// clean number. Never appended to the sheet.
+// Derived columns the OLD backend maintained, and that we write again on every
+// save/update (see writeDerived_) so the sheet reads correctly on its own.
+// Reading prefers the stored value over recomputing — so times/loss keep
+// showing even when a per-phase cell isn't a clean number. Mapped by header
+// name only: these are never appended, so a sheet without them just skips them.
 var EXTRA_ALIASES = {
   totalMin:["totalmin","total","totalminutes","totaltime"],
   loss:["loss","lossp","losspct","weightloss","weightlosspct"],
@@ -199,6 +200,40 @@ function writeRow_(sheet, cols, row, d) {
   });
 }
 
+/**
+ * Loss %, total minutes and DTR % for a roast, using the same rules the app
+ * shows on the Finish tab. Anything that can't be computed comes back as ""
+ * so the cell reads blank instead of a misleading 0 — note Number("") is 0,
+ * which is why every value goes through numCell_ first. Skipped phases arrive
+ * as "N/A" and drop out of the total.
+ */
+function derived_(d) {
+  var g = numCell_(d.green), ro = numCell_(d.roasted);
+  var loss = (isNum_(g) && isNum_(ro) && g > 0 && ro <= g) ? (g - ro) / g * 100 : "";
+
+  var durs = [d.p1dur, d.p2dur, d.p3dur, d.p4dur].map(numCell_).filter(isNum_);
+  var total = durs.length ? durs.reduce(function (a, b) { return a + b; }, 0) : "";
+
+  var dtr = "";
+  var fc = numCell_(d.fcMin), p3 = numCell_(d.p3dur);
+  if (isNum_(total) && total > 0) {
+    if (isNum_(fc))      dtr = Math.max(0, total - fc) / total * 100;
+    else if (isNum_(p3)) dtr = p3 / total * 100;
+  }
+  return { loss: round_(loss), totalMin: round_(total), dtr: round_(dtr) };
+}
+
+function round_(n) { return (n === "" || n == null) ? "" : Math.round(n * 10) / 10; }
+
+// Write the derived columns, but only where the sheet actually has them —
+// these are never appended, so a sheet without a Loss % column just skips it.
+function writeDerived_(sheet, cols, row, d) {
+  var v = derived_(d);
+  ["loss", "totalMin", "dtr"].forEach(function (key) {
+    if (cols[key]) sheet.getRange(row, cols[key]).setValue(v[key]);
+  });
+}
+
 /* ---------- web app entry points ---------- */
 
 function doPost(e) {
@@ -230,14 +265,19 @@ function doPost(e) {
 
     if (d.action === "update") {
       var row3 = findRow_(sheet, cols, d.savedAt);
-      if (row3 > 0) writeRow_(sheet, cols, row3, d);   // d.savedAt is the original id, kept as-is
+      if (row3 > 0) {
+        writeRow_(sheet, cols, row3, d);               // d.savedAt is the original id, kept as-is
+        writeDerived_(sheet, cols, row3, d);
+      }
       return json_({ status: "ok" });
     }
 
     // append a new roast; the client's timestamp becomes the row's stable id,
     // which the app reads back to confirm the save actually landed
     d.savedAt = d.timestamp || new Date().toISOString();
-    writeRow_(sheet, cols, sheet.getLastRow() + 1, d);
+    var newRow = sheet.getLastRow() + 1;
+    writeRow_(sheet, cols, newRow, d);
+    writeDerived_(sheet, cols, newRow, d);
     return json_({ status: "ok" });
 
   } catch (err) {
