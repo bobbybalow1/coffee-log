@@ -745,7 +745,21 @@ $("btnStop").addEventListener("click", ()=>{
   $("btnStart").disabled = false;
   $("finishDot").classList.add("show");
   render();
+  autoSaveOnStop();
 });
+// Stop roast also sends the roast to the sheet right away, so a stop at the end
+// of a roast never leaves the times sitting unsaved on the phone. A new roast
+// then switches into edit mode on that row, so weigh-out and notes added on the
+// Finish tab Update the same row instead of saving a duplicate.
+async function autoSaveOnStop(){
+  const res = await saveRoast({ adopt:true });
+  if(res === "ok" || res === "unconfirmed"){
+    setStatus($("status").textContent + " Add weight and notes, then tap Update roast.",
+      res === "ok" ? "ok" : "err");
+  } else {
+    setStatus($("status").textContent + " Your times are still filled in, so you can save once that's fixed.", "err");
+  }
+}
 $("btnReset").addEventListener("click", ()=>{
   timer.running=false; cancelAnimationFrame(timer.raf);
   timer.t0=null; timer.idx=0; timer.fcMs=null; timer.scMs=null;
@@ -1047,8 +1061,11 @@ function clearForm(){
 $("btnNew").addEventListener("click", clearForm);
 
 // resolves "ok" (landed in the sheet), "unconfirmed" (posted but couldn't read
-// back), or "fail" — "Next roast" only clears the form on "ok"
-async function saveRoast(){
+// back), or "fail" — "Next roast" only clears the form on "ok".
+// opts.adopt: after creating a new row, switch to editing it, so later saves
+// Update that row rather than appending a second copy.
+async function saveRoast(opts){
+  opts = opts || {};
   const url = $("url").value.trim();
   const d = gather();
   if(!d.country){ setStatus("Add a country first.", "err"); switchTab("tabRoast"); $("country").focus(); return "fail"; }
@@ -1071,6 +1088,12 @@ async function saveRoast(){
       return "ok";
     }
     setStatus("Saving… confirming…");
+    // the POST went out; the backend uses d.timestamp as the new row's savedAt.
+    // "unconfirmed" is adopted too: the row lands even when the read-back fails,
+    // and not adopting it would make the next Save append a duplicate.
+    const adopt = ()=>{
+      if(opts.adopt) setEditing(d.timestamp, (beanLabel(d.country,d.farm)||"roast") + (d.date?" · "+d.date:""));
+    };
     return await new Promise(resolve=>{
       jsonpGet(url, (data, ms)=>{
         noteConfirm(ms, "ok");
@@ -1078,6 +1101,7 @@ async function saveRoast(){
         const ts = (d.timestamp||"").slice(0,19);
         if(rows.some(r=>String(r.savedAt).slice(0,19)===ts)){
           roastHistory = rows.map(normalizeRoast);
+          adopt();
           rebuildFilterOptions(); renderHistory(); renderRefPanel(); addToLog(d);
           // flag a confirm that's flirting with the cutoff — that's the shape of
           // an intermittent "couldn't read back" long before it starts failing
@@ -1092,6 +1116,7 @@ async function saveRoast(){
         }
       }, (err)=>{
         noteConfirm(err && err.ms, (err && err.reason) || "failed");
+        adopt();
         setStatus(jsonpTrouble(err, "Saved to your sheet, but couldn't read it back to confirm"), "err");
         resolve("unconfirmed");
       });
